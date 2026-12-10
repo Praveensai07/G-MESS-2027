@@ -1,8 +1,16 @@
 import React, { createElement, useCallback, useEffect, useMemo, useState } from 'react';
 import { Circle, MapContainer, Marker, Polyline, Popup, TileLayer, Tooltip, ZoomControl, useMap } from 'react-leaflet';
 import L from 'leaflet';
+import { maplibreGL } from '@maplibre/maplibre-gl-leaflet';
+import { setWorkerUrl } from 'maplibre-gl';
+import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { io } from 'socket.io-client';
+import {
+  MIN_CAMP_HOSPITAL_DISTANCE_KM, PILGRIM_AMBULANCES, PILGRIM_CAMPS, PILGRIM_HOSPITALS,
+  PILGRIM_SHORELINE, SHORELINE_LAND_BUFFER_DEGREES
+} from './data/pilgrimMapLocations.js';
 import {
   Activity, Ambulance, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Bell, Check, CheckCircle2,
   ChevronDown, CircleHelp, Clock3, Cross, ExternalLink, Filter, HeartPulse, Hospital, LocateFixed,
@@ -11,6 +19,7 @@ import {
   Users, X, Zap
 } from 'lucide-react';
 
+setWorkerUrl(maplibreWorkerUrl);
 const API = import.meta.env.VITE_API_URL || 'http://localhost:4000/api';
 const SOCKET = import.meta.env.VITE_SOCKET_URL || 'http://localhost:4000';
 function apiFetch(path, options = {}, timeoutMs = 5000) {
@@ -47,14 +56,12 @@ const seedResources = [
   { _id: 'h3', name: 'Bommuru Community Hospital', kind: 'hospital', coordinates: [81.8074, 17.0186], zone: 'Bommuru', bedsAvailable: 14, status: 'connected' },
   { _id: 'h5', name: 'Kadiyapulanka Care Hospital', kind: 'hospital', coordinates: [81.7978, 16.9862], zone: 'Kadiyapulanka', bedsAvailable: 12, status: 'connected' },
   { _id: 'h6', name: 'KIMS Hospital', kind: 'hospital', coordinates: [81.7895, 17.0067], zone: 'Rajahmundry', status: 'listed' },
-  // { _id: 'h7', name: 'SAI HOSPITALS', kind: 'hospital', coordinates: [81.7677, 16.9936], zone: 'Rajahmundry', status: 'listed' },
   { _id: 'h8', name: 'Smart Emergency Hospitals', kind: 'hospital', coordinates: [81.7851, 17.0002], zone: 'Rajahmundry', status: 'listed' },
   { _id: 'h9', name: 'Sri Ganga Emergency & Multispeciality Hospital', kind: 'hospital', coordinates: [81.7892, 17.0015], zone: 'Rajahmundry', status: 'listed' },
-  // { _id: 'v1', name: 'Anjali R.', kind: 'volunteer', coordinates: [81.7854, 17.002], zone: 'Pushkar Ghat', status: 'available' },
-  // { _id: 'v2', name: 'Ravi K.', kind: 'volunteer', coordinates: [81.7922, 16.9984], zone: 'Gowthami Ghat', status: 'available' },
-  // { _id: 'v3', name: 'Meena S.', kind: 'volunteer', coordinates: [81.7815, 17.0061], zone: 'Kotilingala Ghat', status: 'available' },
-  // { _id: 'v4', name: 'Kiran P.', kind: 'volunteer', coordinates: [81.7762, 16.9924], zone: 'Vemagiri', status: 'available' },
-  // { _id: 'v5', name: 'Lakshmi T.', kind: 'volunteer', coordinates: [81.8057, 17.0162], zone: 'Bommuru', status: 'available' },
+  { _id: 'h10', name: "Gangina Mother and Children's Hospital", kind: 'hospital', coordinates: [81.7715, 17.0005], zone: 'Rajahmundry', bedsAvailable: 18, status: 'connected' },
+  { _id: 'h11', name: 'SAI HOSPITALS', kind: 'hospital', coordinates: [81.7758, 17.0005], zone: 'Rajahmundry', bedsAvailable: 18, status: 'connected' },
+  { _id: 'h12', name: 'Royal Hospital', kind: 'hospital', coordinates: [81.7745, 17.0005], zone: 'Rajahmundry', bedsAvailable: 18, status: 'connected' },
+  { _id: 'h13', name: 'Vaddadi Hospital', kind: 'hospital', coordinates: [81.7782, 17.0041], zone: 'Rajahmundry', bedsAvailable: 18, status: 'connected' },
   { _id: 'p1', name: 'Police Post · Pushkar', kind: 'police', coordinates: [81.7871, 16.9987], zone: 'Pushkar Ghat', status: 'on duty' },
   { _id: 'p2', name: 'Police Post · Dowleswaram', kind: 'police', coordinates: [81.7914, 16.9612], zone: 'Dowleswaram', status: 'on duty' }
 ];
@@ -205,6 +212,93 @@ function incidentIcon() {
   return L.divIcon({ className: 'map-pin-wrap incident-pin', html: `<span class="map-pin">${svg}</span>`, iconSize: [36, 42], iconAnchor: [18, 38], popupAnchor: [0, -34] });
 }
 
+function shorelineLongitudeAt(latitude) {
+  for (let index = 0; index < PILGRIM_SHORELINE.length - 1; index += 1) {
+    const start = PILGRIM_SHORELINE[index]; const end = PILGRIM_SHORELINE[index + 1];
+    if (latitude < Math.min(start.lat, end.lat) || latitude > Math.max(start.lat, end.lat)) continue;
+    const ratio = (latitude - start.lat) / (end.lat - start.lat);
+    return start.lng + ratio * (end.lng - start.lng);
+  }
+  return null;
+}
+function isOnTownSideOfShoreline(point) {
+  const shorelineLng = shorelineLongitudeAt(point.lat);
+  return shorelineLng !== null && point.lng >= shorelineLng + SHORELINE_LAND_BUFFER_DEGREES;
+}
+function distanceBetweenCoordinates(a, b) {
+  const radians = (value) => value * Math.PI / 180;
+  const dLat = radians(b.lat - a.lat); const dLng = radians(b.lng - a.lng);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(radians(a.lat)) * Math.cos(radians(b.lat)) * Math.sin(dLng / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+}
+function pilgrimMapIcon(kind) {
+  const Icon = kind === 'ambulance' ? Ambulance : Tent;
+  const glyph = kind === 'hospital' ? '<b>H</b>' : renderToStaticMarkup(createElement(Icon, { size: 17, strokeWidth: 2.2 }));
+  return L.divIcon({ className: `pilgrim-map-icon ${kind}`, html: `<span class="pilgrim-map-pin ${kind}">${glyph}</span>`, iconSize: [36, 42], iconAnchor: [18, 37], popupAnchor: [0, -34] });
+}
+
+const safePilgrimHospitals = PILGRIM_HOSPITALS.filter(isOnTownSideOfShoreline);
+const safePilgrimCamps = PILGRIM_CAMPS.filter((camp) => isOnTownSideOfShoreline(camp)
+  && safePilgrimHospitals.every((hospital) => distanceBetweenCoordinates(camp, hospital) >= MIN_CAMP_HOSPITAL_DISTANCE_KM));
+const safePilgrimAmbulances = PILGRIM_AMBULANCES.filter(isOnTownSideOfShoreline);
+const pilgrimMapBounds = [
+  ...PILGRIM_SHORELINE.map(({ lat, lng }) => [lat, lng]),
+  ...safePilgrimHospitals.map(({ lat, lng }) => [lat, lng]),
+  ...safePilgrimCamps.map(({ lat, lng }) => [lat, lng]),
+  ...safePilgrimAmbulances.map(({ lat, lng }) => [lat, lng])
+];
+function PilgrimMapViewport() {
+  const map = useMap();
+  useEffect(() => {
+    const fit = () => map.fitBounds(L.latLngBounds(pilgrimMapBounds), { padding: [28, 28], maxZoom: 14, animate: false });
+    fit();
+    map.on('resize', fit);
+    return () => map.off('resize', fit);
+  }, [map]);
+  return null;
+}
+
+function PilgrimBasemap() {
+  const map = useMap();
+  useEffect(() => {
+    const basemap = maplibreGL({ style: '/maps/positron-no-poi.json', attributionControl: false });
+    basemap.addTo(map);
+    return () => { if (map.hasLayer(basemap)) map.removeLayer(basemap); };
+  }, [map]);
+  return null;
+}
+function PilgrimResourceMap() {
+  const [layers, setLayers] = useState({ hospital: true, camp: true, ambulance: true });
+  const layerOptions = [
+    { kind: 'hospital', label: 'Hospitals', Icon: Hospital },
+    { kind: 'camp', label: 'Medical camps', Icon: Tent },
+    { kind: 'ambulance', label: 'Ambulances', Icon: Ambulance }
+  ];
+  const toggleLayer = (kind) => setLayers((current) => ({ ...current, [kind]: !current[kind] }));
+
+  return <section className="pilgrim-resource-map" aria-labelledby="pilgrim-map-title">
+    <div className="pilgrim-map-heading">
+      <div><div className="eyebrow">RAJAMAHENDRAVARAM Â· GODAVARI RIVERFRONT</div><h2 id="pilgrim-map-title">Hospitals & response locations</h2><p>Choose what appears on the fixed map. River is west of the marked shoreline.</p></div>
+      <span className="pilgrim-map-status"><i /> LAND-SIDE LOCATIONS</span>
+    </div>
+    <div className="pilgrim-map-filters" role="group" aria-label="Map filters">
+      {layerOptions.map(({ kind, label, Icon }) => <button key={kind} type="button" className={`pilgrim-map-filter ${layers[kind] ? 'active' : ''}`} aria-pressed={layers[kind]} onClick={() => toggleLayer(kind)}><Icon size={15} />{label}<span>{kind === 'hospital' ? safePilgrimHospitals.length : kind === 'camp' ? safePilgrimCamps.length : safePilgrimAmbulances.length}</span></button>)}
+    </div>
+    <div className="pilgrim-map-canvas">
+      <MapContainer center={[17.001, 81.777]} zoom={13} zoomControl={false} scrollWheelZoom={false} doubleClickZoom={false} touchZoom={false} boxZoom={false} keyboard={false} dragging={false} preferCanvas>
+        <PilgrimBasemap />
+        <PilgrimMapViewport />
+        <Polyline positions={PILGRIM_SHORELINE.map(({ lat, lng }) => [lat, lng])} pathOptions={{ color: '#0284C7', weight: 3, opacity: 0.95 }} />
+        {layers.hospital && safePilgrimHospitals.map((hospital) => <Marker key={hospital.id} position={[hospital.lat, hospital.lng]} icon={pilgrimMapIcon('hospital')}><Popup><div className="map-popup-title">{hospital.name}</div><div>{hospital.address}</div><div className="pilgrim-popup-coords">{hospital.lat.toFixed(6)}, {hospital.lng.toFixed(6)}</div></Popup></Marker>)}
+        {layers.camp && safePilgrimCamps.map((camp) => <Marker key={camp.id} position={[camp.lat, camp.lng]} icon={pilgrimMapIcon('camp')}><Popup><div className="map-popup-title">{camp.name}</div><div>{camp.zone} Â· land-side candidate</div><div className="pilgrim-popup-coords">{camp.lat.toFixed(4)}, {camp.lng.toFixed(4)}</div></Popup></Marker>)}
+        {layers.ambulance && safePilgrimAmbulances.map((ambulance) => <Marker key={ambulance.id} position={[ambulance.lat, ambulance.lng]} icon={pilgrimMapIcon('ambulance')}><Popup><div className="map-popup-title">{ambulance.name}</div><div>{ambulance.zone} Â· land-side staging candidate</div><div className="pilgrim-popup-coords">{ambulance.lat.toFixed(4)}, {ambulance.lng.toFixed(4)}</div></Popup></Marker>)}
+      </MapContainer>
+      <div className="pilgrim-map-edge-note"><span className="shoreline-key" /> Shoreline Â· river to west</div>
+      <div className="pilgrim-map-credit"><a href="https://openfreemap.org/" target="_blank" rel="noreferrer">OpenFreeMap</a> · © <a href="https://openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a> · Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a></div>
+    </div>
+  </section>;
+}
+
 function MapContents({ resources, zones, incidents, theme, showIncidents, route, recenterKey }) {
   const map = useMap();
   const [tileSource, setTileSource] = useState('osm');
@@ -313,8 +407,32 @@ function AccountPage({ profile, onSave }) {
   return <div className="page account-page"><SectionTitle eyebrow="YOUR DETAILS" title="My account" subtitle="Keep essential information ready for a faster response." /><div className="account-layout"><aside className="account-aside"><div className="account-avatar"><UserRound size={25} /></div><h3>Emergency profile</h3><p>Your saved profile is attached to an SOS from this device. No account or sign-in is required.</p><div className="privacy-card"><ShieldCheck size={17} /><span><b>Private by default</b><small>Only assigned responders can see profile details.</small></span></div><div className="profile-status"><span className={form.fullName ? 'complete-check' : 'incomplete-dot'}>{form.fullName ? <Check size={12} /> : ''}</span>{form.fullName ? 'Profile ready for SOS' : 'Add details to complete profile'}</div></aside><form className="account-form" onSubmit={submit}><div className="form-head"><div><div className="eyebrow">PROFILE INFORMATION</div><h2>Emergency contact details</h2></div><StatusPill tone={form.fullName ? 'green' : 'neutral'}>{form.fullName ? 'Saved on this device' : 'Optional'}</StatusPill></div><div className="form-grid"><label className="form-field full"><span>Full name</span><input value={form.fullName || ''} onChange={change('fullName')} placeholder="Name as you’d like responders to know it" /></label><label className="form-field"><span>Phone number</span><input type="tel" value={form.phone || ''} onChange={change('phone')} placeholder="+91 98765 43210" /></label><label className="form-field"><span>Age</span><input type="number" min="0" max="120" value={form.age || ''} onChange={change('age')} placeholder="Age" /></label><label className="form-field"><span>Blood group</span><select value={form.bloodGroup || ''} onChange={change('bloodGroup')}><option value="">Select blood group</option>{['A+', 'A−', 'B+', 'B−', 'AB+', 'AB−', 'O+', 'O−'].map((x) => <option key={x}>{x}</option>)}</select></label><label className="form-field"><span>Emergency contact</span><input value={form.emergencyContact || ''} onChange={change('emergencyContact')} placeholder="Name and phone number" /></label><label className="form-field full"><span>Pre-existing medical conditions <small>Optional</small></span><textarea rows="3" value={form.conditions || ''} onChange={change('conditions')} placeholder="Allergies, medication or other information responders should know" /></label></div><div className="form-footer"><span><Shield size={14} /> Stored on this device and securely sent with your SOS.</span><button className="btn btn-primary" type="submit">{saved ? <><Check size={15} /> Saved</> : 'Save profile'}</button></div></form></div></div>;
 }
 
+const PILGRIM_GUIDANCE = [
+  { title: 'Follow marked routes', text: 'Use signed routes and listen to police and volunteer directions. Avoid pushing or moving against the crowd.', Icon: Navigation },
+  { title: 'Use designated ghats', text: 'Enter or bathe only where local officials allow. Stay behind barricades and away from slippery or steep edges.', Icon: ShieldCheck },
+  { title: 'Drink safe water and rest', text: 'Take regular breaks in shaded areas. If someone feels unwell, alert a volunteer or visit a medical camp.', Icon: HeartPulse },
+  { title: 'Keep your group together', text: 'Choose a meeting point with your companions. Keep children and older pilgrims close, especially in dense crowds.', Icon: Users },
+  { title: 'Keep emergency access open', text: 'Do not block ambulance lanes, stairs, gates, or bridges. Call 112 for immediate danger.', Icon: PhoneCall },
+  { title: 'Keep essentials secure', text: 'Carry identification and only what you need. Keep your phone charged and share a clear ghat or landmark when asking for help.', Icon: MapPin }
+];
+
+function PilgrimGuidance() {
+  return <section className="pilgrim-guidance" aria-labelledby="pilgrim-guidance-title">
+    <div className="pilgrim-guidance-heading">
+      <span className="pilgrim-guidance-mark"><ShieldCheck size={19} /></span>
+      <div><div className="eyebrow">A FEW SIMPLE REMINDERS</div><h2 id="pilgrim-guidance-title">General instructions for pilgrims</h2><p>Help keep yourself and others safe during Pushkaralu.</p></div>
+    </div>
+    <div className="pilgrim-guidance-grid">
+      {PILGRIM_GUIDANCE.map(({ title, text, Icon }) => <article className="pilgrim-guidance-card" key={title}>
+        <Icon size={17} aria-hidden="true" />
+        <div><h3>{title}</h3><p>{text}</p></div>
+      </article>)}
+    </div>
+    <p className="pilgrim-guidance-note">Follow current instructions from event officials, police, and emergency teams; conditions and access routes can change.</p>
+  </section>;
+}
 function PilgrimPage({ onSOS, profile, incidents }) {
-  return <div className="page role-page pilgrim-page"><SectionTitle eyebrow="PILGRIM SUPPORT" title="Get help, without delay." subtitle="Request assistance and stay updated as the response team moves." /><div className="pilgrim-feature"><div className="pilgrim-copy"><div className="emergency-badge"><span /> 24/7 PUSHKARALU RESPONSE</div><h2>One request connects you to the right help.</h2><p>Your location goes to the Control Room, who can coordinate nearby volunteers, ambulances and police.</p><div className="pilgrim-points"><span><CheckCircle2 size={15} /> No login required</span><span><CheckCircle2 size={15} /> GPS-linked request</span><span><CheckCircle2 size={15} /> Live response updates</span></div><button className="btn btn-danger sos-main-btn" onClick={() => onSOS('First-Aid')}><Siren size={20} /> Request emergency help <ArrowRight size={17} /></button><small className="hotline-note">Immediate danger? Call <a href="tel:112">112</a></small></div><div className="help-options"><div className="eyebrow">REQUEST TYPE</div><div className="help-option"><span className="help-option-icon teal"><Cross size={17} /></span><div><b>First aid</b><small>Volunteer support at the ghat</small></div><ArrowRight size={14} /></div><div className="help-option"><span className="help-option-icon amber"><Activity size={17} /></span><div><b>Medical emergency</b><small>Ambulance and medical response</small></div><ArrowRight size={14} /></div><div className="help-option"><span className="help-option-icon indigo"><ShieldAlert size={17} /></span><div><b>Police assistance</b><small>Safety or crowd support</small></div><ArrowRight size={14} /></div><div className="profile-hint"><UserRound size={15} /><span>{profile.fullName ? `SOS will include ${profile.fullName}’s saved profile.` : 'Add your details in My Account for a faster handoff.'}</span></div></div></div><section className="recent-section"><div className="recent-head"><div><div className="eyebrow">RESPONSE NETWORK</div><h2>Latest activity</h2></div><StatusPill tone="green" dot>Network online</StatusPill></div><div className="recent-grid">{incidents.slice(0, 3).map((i) => <div className="recent-card" key={i._id}><div className="recent-card-top"><span className="incident-mini"><HeartPulse size={14} /></span><time>{ageText(i.createdAt)}</time></div><b>{i.category}</b><span>{i.ghatZone}</span><div className="recent-card-foot"><span>{i.incidentId}</span><StatusPill tone="green">Responder alerted</StatusPill></div></div>)}</div></section></div>;
+  return <div className="page role-page pilgrim-page"><SectionTitle eyebrow="PILGRIM SUPPORT" title="Get help, without delay." subtitle="Request assistance and stay updated as the response team moves." /><PilgrimResourceMap /><div className="pilgrim-feature"><div className="pilgrim-copy"><div className="emergency-badge"><span /> 24/7 PUSHKARALU RESPONSE</div><h2>One request connects you to the right help.</h2><p>Your location goes to the Control Room, who can coordinate nearby volunteers, ambulances and police.</p><div className="pilgrim-points"><span><CheckCircle2 size={15} /> No login required</span><span><CheckCircle2 size={15} /> GPS-linked request</span><span><CheckCircle2 size={15} /> Live response updates</span></div><button className="btn btn-danger sos-main-btn" onClick={() => onSOS('First-Aid')}><Siren size={20} /> Request emergency help <ArrowRight size={17} /></button><small className="hotline-note">Immediate danger? Call <a href="tel:112">112</a></small></div><div className="help-options"><div className="eyebrow">REQUEST TYPE</div><div className="help-option"><span className="help-option-icon teal"><Cross size={17} /></span><div><b>First aid</b><small>Volunteer support at the ghat</small></div><ArrowRight size={14} /></div><div className="help-option"><span className="help-option-icon amber"><Activity size={17} /></span><div><b>Medical emergency</b><small>Ambulance and medical response</small></div><ArrowRight size={14} /></div><div className="help-option"><span className="help-option-icon indigo"><ShieldAlert size={17} /></span><div><b>Police assistance</b><small>Safety or crowd support</small></div><ArrowRight size={14} /></div><div className="profile-hint"><UserRound size={15} /><span>{profile.fullName ? `SOS will include ${profile.fullName}’s saved profile.` : 'Add your details in My Account for a faster handoff.'}</span></div></div></div><section className="recent-section"><div className="recent-head"><div><div className="eyebrow">RESPONSE NETWORK</div><h2>Latest activity</h2></div><StatusPill tone="green" dot>Network online</StatusPill></div><div className="recent-grid">{incidents.slice(0, 3).map((i) => <div className="recent-card" key={i._id}><div className="recent-card-top"><span className="incident-mini"><HeartPulse size={14} /></span><time>{ageText(i.createdAt)}</time></div><b>{i.category}</b><span>{i.ghatZone}</span><div className="recent-card-foot"><span>{i.incidentId}</span><StatusPill tone="green">Responder alerted</StatusPill></div></div>)}</div></section><PilgrimGuidance /></div>;
 }
 
 function VolunteerPage({ incidents, resources, zones, theme, responderId, onAccept, onAssessment, onDuty, online }) {
