@@ -166,6 +166,9 @@ main { width: min(1460px, calc(100% - 64px)); margin: 0 auto; min-height: calc(1
 .status-pill.red { color: var(--accent); background: var(--accent-soft); }
 .status-pill i, .feed-live i { width: 5px; height: 5px; background: currentColor; border-radius: 50%; display: inline-block; }
 .map-legend-dot.crowd { width: 7px; height: 7px; border-radius: 50%; background: #D97706; display: inline-block; }
+.legend-circle { width: 10px; height: 10px; border: 2px solid #D97706; border-radius: 50%; background: rgba(245, 158, 11, .22); display: inline-block; }
+.crowd-circle-label { border: 1px solid rgba(217, 119, 6, .55) !important; border-radius: 999px !important; background: rgba(255, 247, 237, .94) !important; color: #9A5B08 !important; text-align: center; font: 700 8px var(--mono) !important; line-height: 1.05 !important; box-shadow: 0 1px 4px rgba(9, 13, 22, .16) !important; }
+.crowd-circle-label b { font-size: 6px; letter-spacing: .5px; }
 .icon-btn { display: grid; place-items: center; width: 30px; height: 30px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted); cursor: pointer; }
 .icon-btn:hover { color: var(--primary); border-color: var(--primary); }
 .map-shell { position: relative; margin: 0 12px; border: 1px solid var(--border); border-radius: 7px; overflow: hidden; }
