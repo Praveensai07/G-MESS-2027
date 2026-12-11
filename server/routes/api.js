@@ -10,7 +10,7 @@ const router = Router();
 const cleanIncident = (doc, reveal = false) => {
   const obj = doc.toObject ? doc.toObject() : { ...doc };
   if (!reveal) {
-    for (const key of ['location', 'patient', 'deviceFingerprint', 'clientIpHash', 'volunteerId', 'ambulanceId', 'policeId', 'dispatchCost']) delete obj[key];
+    for (const key of ['location', 'patient', 'deviceFingerprint', 'clientIpHash', 'volunteerId', 'ambulanceId', 'policeId', 'destinationFacilityId', 'dispatchCost']) delete obj[key];
   }
   return obj;
 };
@@ -96,6 +96,26 @@ router.patch('/incidents/:id/assessment', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+router.patch('/incidents/:id/destination', async (req, res, next) => {
+  try {
+    const incident = await Incident.findOne({ $or: [{ _id: req.params.id }, { incidentId: req.params.id }] });
+    if (!incident) return res.status(404).json({ error: 'Incident not found.' });
+    const facility = await Resource.findById(req.body.destinationFacilityId);
+    if (!facility || !['hospital', 'camp'].includes(facility.kind)) return res.status(404).json({ error: 'Receiving facility not found.' });
+    const needsHospital = ['critical', 'urgent'].includes(String(incident.status).toLowerCase())
+      || ['critical', 'urgent'].includes(String(incident.assessment || '').toLowerCase())
+      || ['severe', 'critical emergency'].includes(String(incident.category).toLowerCase());
+    if (needsHospital && facility.kind !== 'hospital') return res.status(409).json({ error: 'Critical cases must be routed to a hospital.' });
+    if (facility.kind === 'hospital' && Number(facility.bedsAvailable) === 0) return res.status(409).json({ error: 'The selected hospital has no reported available beds.' });
+    incident.destinationFacilityId = facility._id;
+    incident.destinationFacilitySource = req.body.destinationFacilitySource === 'operator' ? 'operator' : 'recommended';
+    incident.progress.push({ label: 'Receiving destination selected · ' + facility.name + ' · ' + incident.destinationFacilitySource, at: new Date() });
+    await incident.save();
+    emitEvent('incident:updated', { incident: cleanIncident(incident, true) }, incident.incidentId);
+    res.json(cleanIncident(incident, true));
+  } catch (error) { next(error); }
+});
+
 router.patch('/incidents/:id/status', async (req, res, next) => {
   try {
     const incident = await Incident.findOne({ $or: [{ _id: req.params.id }, { incidentId: req.params.id }] });
@@ -143,9 +163,41 @@ router.post('/profiles', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+const responseShoreline = [[17.0221, 81.7687], [17.0006, 81.7681], [16.9898, 81.7753]];
+function isTownSide(lat, lon) {
+  for (let i = 0; i < responseShoreline.length - 1; i += 1) {
+    const [latA, lonA] = responseShoreline[i]; const [latB, lonB] = responseShoreline[i + 1];
+    if (lat < Math.min(latA, latB) || lat > Math.max(latA, latB)) continue;
+    const shorelineLon = lonA + ((lat - latA) / (latB - latA)) * (lonB - lonA);
+    return lon >= shorelineLon + 0.00055;
+  }
+  return false;
+}
+function randomPointInZone(zone) {
+  const ring = zone?.boundary?.coordinates?.[0] || [];
+  if (ring.length < 3) return [81.7867, 17.0012];
+  const lons = ring.map(([lon]) => lon); const lats = ring.map(([, lat]) => lat);
+  const minLon = Math.min(...lons); const maxLon = Math.max(...lons); const minLat = Math.min(...lats); const maxLat = Math.max(...lats);
+  const inside = (lon, lat) => {
+    let hit = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i]; const [xj, yj] = ring[j];
+      if ((yi > lat) !== (yj > lat) && lon < ((xj - xi) * (lat - yi)) / ((yj - yi) || 1e-12) + xi) hit = !hit;
+    }
+    return hit;
+  };
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const lon = minLon + Math.random() * (maxLon - minLon); const lat = minLat + Math.random() * (maxLat - minLat);
+    if (inside(lon, lat) && isTownSide(lat, lon)) return [lon, lat];
+  }
+  return ring.reduce((sum, [lon, lat]) => [sum[0] + lon / ring.length, sum[1] + lat / ring.length], [0, 0]);
+}
 router.post('/simulate', async (req, res, next) => {
   try {
-    const result = await processSos({ category: req.body.category || 'Severe', latitude: 17.0012, longitude: 81.7867, ghatZone: 'Pushkar Ghat', deviceFingerprint: `demo-${Date.now()}`, profile: { fullName: 'Demo Pilgrim' } }, { ip: 'simulation' });
+    const zones = await CrowdZone.find({}).lean();
+    const zone = zones[Math.floor(Math.random() * zones.length)];
+    const [longitude, latitude] = randomPointInZone(zone);
+    const result = await processSos({ category: req.body.category || 'Severe', latitude, longitude, ghatZone: zone?.name || 'Pushkar Ghat', deviceFingerprint: `demo-${Date.now()}`, profile: { fullName: 'Demo Pilgrim' } }, { ip: 'simulation' });
     emitEvent('incident:new', { incident: cleanIncident(result.incident, true), assignments: { volunteer: result.volunteer, ambulance: result.ambulance, police: result.police } }, result.incident.incidentId);
     res.status(201).json(cleanIncident(result.incident, false));
   } catch (error) { next(error); }

@@ -52,8 +52,12 @@ const zones = [
   zone('Kotilingala & Gautami Ghats', 'Riverfront Temple Corridor, Rajamahendravaram', 'high', 9, [81.7680, 17.0075], 0.0008, 0.0025)
 ];
 
+if (!process.env.MONGODB_URI) {
+  throw new Error('MONGODB_URI is missing. Create server/.env from server/.env.example and set your Atlas connection string.');
+}
+
 try {
-  await mongoose.connect(process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/godavari_response');
+  await mongoose.connect(process.env.MONGODB_URI);
   await Resource.bulkWrite(resources.map((resource) => ({
     updateOne: { filter: { name: resource.name }, update: { $setOnInsert: resource }, upsert: true }
   })));

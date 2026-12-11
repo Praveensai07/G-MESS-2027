@@ -463,3 +463,43 @@ main { width: min(1460px, calc(100% - 64px)); margin: 0 auto; min-height: calc(1
   .pilgrim-map-filter { font-size: 12px; }
   .pilgrim-map-credit, .pilgrim-map-edge-note { font-size: 9px; }
 }
+/* Control room: readable dispatch comparison and active case visibility. */
+.map-pin-wrap.incident-pin .map-pin { animation: incident-pin-pulse 1.15s ease-in-out infinite; transform-origin: 50% 65%; }
+@keyframes incident-pin-pulse { 0%, 100% { opacity: 1; filter: drop-shadow(0 0 0 rgba(220,38,38,0)); } 50% { opacity: .35; filter: drop-shadow(0 0 10px rgba(220,38,38,.9)); } }
+.admin-page .eyebrow { font-size: 10px; }
+.admin-page .dispatch-item-top b { font-size: 12px; }
+.admin-page .dispatch-item-top span, .admin-page .dispatch-item-zone { font-size: 11px; }
+.admin-page .dispatch-item-top time { font-size: 10px; }
+.admin-page .dispatch-cost > span, .admin-page .dispatch-cost b { font-size: 10px; }
+.admin-page .dispatch-cost strong { font-size: 12px; }
+.admin-page .dispatch-footer, .admin-page .search-input input { font-size: 12px; }
+.dispatch-recommendations { margin-top: 14px; padding: 17px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow-card); }
+.dispatch-recommendations-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; margin-bottom: 14px; }
+.dispatch-recommendations-head h2 { margin: 4px 0; font-size: 20px; }
+.dispatch-recommendations-head p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.dispatch-recommendation-layout { display: grid; grid-template-columns: minmax(310px, .9fr) minmax(0, 1.1fr); gap: 14px; }
+.facility-candidate-list { display: flex; flex-direction: column; gap: 7px; }
+.facility-candidate { position: relative; display: grid; grid-template-columns: 34px minmax(0,1fr) auto auto; align-items: center; gap: 9px; width: 100%; min-height: 66px; padding: 10px; padding-right: 45px; text-align: left; color: var(--text); border: 1px solid var(--border); border-radius: 8px; background: var(--surface); cursor: pointer; }
+.facility-candidate:hover, .facility-candidate.selected { border-color: var(--primary); background: var(--primary-soft); }
+.facility-kind { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--primary); background: var(--primary-soft); }
+.facility-kind.hospital { color: var(--accent); background: var(--accent-soft); }
+.facility-main, .facility-metrics, .facility-cost { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.facility-main b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.facility-main small, .facility-metrics small, .facility-cost small { color: var(--muted); font-size: 11px; }
+.facility-metrics b, .facility-cost b { font: 700 13px var(--mono); }
+.facility-best { position: absolute; top: 7px; right: 7px; padding: 3px 5px; border-radius: 4px; color: var(--green); background: var(--green-soft); font: 700 9px var(--mono); }
+.dispatch-route-panel { min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; }
+.dispatch-route-title { display: flex; align-items: center; gap: 9px; padding: 11px; color: var(--primary); }
+.dispatch-route-title > div { display: flex; flex-direction: column; gap: 3px; }
+.dispatch-route-title b { color: var(--text); font-size: 13px; }
+.dispatch-route-title small { color: var(--muted); font-size: 11px; }
+.dispatch-route-map .map-frame { height: 300px; }
+.dispatch-route-legs { display: grid; grid-template-columns: 1fr auto; gap: 7px 9px; padding: 10px; border-top: 1px solid var(--border); }
+.dispatch-route-legs span { display: flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.dispatch-route-legs b { font: 650 11px var(--mono); }
+.dispatch-cost-formula { margin-top: 11px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+@media (max-width: 900px) { .dispatch-recommendation-layout { grid-template-columns: 1fr; } }
+@media (max-width: 600px) { .dispatch-recommendations { padding: 12px; }.dispatch-recommendations-head { flex-direction: column; }.facility-candidate { grid-template-columns: 30px minmax(0,1fr) auto; }.facility-cost { grid-column: 2 / 4; flex-direction: row; gap: 6px; }.facility-best { top: auto; bottom: 8px; }.dispatch-route-map .map-frame { height: 240px; } }.case-comparison-switcher { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 0 0 12px; }
+.case-comparison-switcher > b { margin-right: 4px; font-size: 12px; }
+.case-comparison-switcher button { padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; color: var(--primary); background: var(--primary-soft); font-size: 11px; cursor: pointer; }
+.case-comparison-switcher button.selected { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent); }

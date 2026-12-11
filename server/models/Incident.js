@@ -16,6 +16,8 @@ const IncidentSchema = new mongoose.Schema({
   volunteerId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resource' },
   ambulanceId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resource' },
   policeId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resource' },
+  destinationFacilityId: { type: mongoose.Schema.Types.ObjectId, ref: 'Resource', default: null },
+  destinationFacilitySource: { type: String, enum: ['recommended', 'operator'], default: 'recommended' },
   dispatchCost: { type: mongoose.Schema.Types.Mixed },
   progress: { type: [mongoose.Schema.Types.Mixed], default: [] },
   assessment: { type: String },

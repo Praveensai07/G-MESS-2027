@@ -87,9 +87,9 @@ const seedZones = [
   makeCrowdZone('z7', 'Kotilingala & Gautami Ghats', 'Riverfront Temple Corridor, Rajamahendravaram', 17.0075, 81.7680, 'high', 9, 0.0025, 0.0008)
 ];
 const seedIncidents = [
-  { _id: 'i1', incidentId: 'GD-27A4F1', category: 'Severe', status: 'dispatched', ghatZone: 'Pushkar Ghat', location: { coordinates: [81.7867, 17.0012] }, createdAt: new Date(Date.now() - 4 * 60000).toISOString(), dispatchCost: { roadDistanceKm: 1.42, crowdDensityScore: 3, crowdPenalty: 7.5, total: 8.92 } },
-  { _id: 'i2', incidentId: 'GD-27A4D8', category: 'First-Aid', status: 'volunteer_assigned', ghatZone: 'Kotilingala Ghat', location: { coordinates: [81.7840, 17.0062] }, createdAt: new Date(Date.now() - 9 * 60000).toISOString() },
-  { _id: 'i3', incidentId: 'GD-27A4B2', category: 'Police Assistance', status: 'en_route', ghatZone: 'Gowthami Ghat', location: { coordinates: [81.7920, 16.9973] }, createdAt: new Date(Date.now() - 13 * 60000).toISOString() }
+  { _id: 'i1', incidentId: 'GD-27A4F1', category: 'Severe', status: 'dispatched', ghatZone: seedZones[4].name, location: { coordinates: randomPointInZone(seedZones[4]).slice().reverse() }, createdAt: new Date(Date.now() - 4 * 60000).toISOString(), dispatchCost: { roadDistanceKm: 1.42, crowdDensityScore: 3, crowdPenalty: 7.5, total: 8.92 } },
+  { _id: 'i2', incidentId: 'GD-27A4D8', category: 'First-Aid', status: 'volunteer_assigned', ghatZone: seedZones[5].name, location: { coordinates: randomPointInZone(seedZones[5]).slice().reverse() }, createdAt: new Date(Date.now() - 9 * 60000).toISOString() },
+  { _id: 'i3', incidentId: 'GD-27A4B2', category: 'Police Assistance', status: 'en_route', ghatZone: seedZones[1].name, location: { coordinates: randomPointInZone(seedZones[1]).slice().reverse() }, createdAt: new Date(Date.now() - 13 * 60000).toISOString() }
 ];
 
 function normalizeResource(resource) {
@@ -135,10 +135,27 @@ function distanceKmBetween(a, b) {
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[0])) * Math.cos(rad(b[0])) * Math.sin(dLon / 2) ** 2;
   return 6371 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
+function requiresHospitalResponse(incident) {
+  const status = String(incident?.status || '').toLowerCase();
+  const assessment = String(incident?.assessment || '').toLowerCase();
+  const category = String(incident?.category || '').toLowerCase();
+  return ['critical', 'urgent'].includes(status) || ['critical', 'urgent'].includes(assessment) || ['severe', 'critical emergency'].includes(category);
+}
 function zonePolygon(zone) {
   return zone.points || zone.boundary?.coordinates?.[0]?.map(([lon, lat]) => [lat, lon]) || [];
 }
-function zoneCircle(zone) {
+function randomPointInZone(zone) {
+  const polygon = zonePolygon(zone);
+  if (polygon.length < 3) return polygon[0] || CENTER;
+  const minLat = Math.min(...polygon.map(([lat]) => lat)); const maxLat = Math.max(...polygon.map(([lat]) => lat));
+  const minLon = Math.min(...polygon.map(([, lon]) => lon)); const maxLon = Math.max(...polygon.map(([, lon]) => lon));
+  for (let attempt = 0; attempt < 200; attempt += 1) {
+    const point = [minLat + Math.random() * (maxLat - minLat), minLon + Math.random() * (maxLon - minLon)];
+    if (insidePolygon(point, polygon) && isOnTownSideOfShoreline({ lat: point[0], lng: point[1] })) return point;
+  }
+  const center = polygon.reduce((sum, point) => [sum[0] + point[0] / polygon.length, sum[1] + point[1] / polygon.length], [0, 0]);
+  return isOnTownSideOfShoreline({ lat: center[0], lng: center[1] }) ? center : [17.0006, 81.7690];
+}function zoneCircle(zone) {
   const polygon = zonePolygon(zone);
   if (!polygon.length) return null;
   const center = polygon.reduce((sum, point) => [sum[0] + point[0] / polygon.length, sum[1] + point[1] / polygon.length], [0, 0]);
@@ -171,15 +188,16 @@ function routeDetours(start, end, zones) {
   }
   return detours;
 }
-function useCrowdAwareRoute(start, end, zones) {
-  const [routePlan, setRoutePlan] = useState({ points: start && end ? [start, end] : [], loading: false, distanceKm: null, durationMinutes: null, instruction: '' });
+function useCrowdAwareRoute(start, end, zones, waypoints = []) {
+  const [routePlan, setRoutePlan] = useState({ points: start && end ? [start, end] : [], loading: false, distanceKm: null, durationMinutes: null, legDistancesKm: [], instruction: '' });
+  const waypointsKey = JSON.stringify(waypoints);
   useEffect(() => {
-    if (!start || !end) { setRoutePlan({ points: [], loading: false, distanceKm: null, durationMinutes: null, instruction: '' }); return undefined; }
+    if (!start || !end) { setRoutePlan({ points: [], loading: false, distanceKm: null, durationMinutes: null, legDistancesKm: [], instruction: '' }); return undefined; }
     let cancelled = false;
     const via = routeDetours(start, end, zones);
-    const stops = [start, ...via, end];
+    const stops = waypoints.length ? [start, ...JSON.parse(waypointsKey), end] : [start, ...via, end];
     const fallbackDistance = stops.slice(1).reduce((total, stop, i) => total + distanceKmBetween(stops[i], stop), 0);
-    setRoutePlan({ points: stops, loading: true, distanceKm: fallbackDistance, durationMinutes: Math.max(1, Math.round(fallbackDistance / 24 * 60)), instruction: via.length ? 'Follow the clear approach around the high-footfall zone.' : 'Follow the marked riverfront route.' });
+    setRoutePlan({ points: stops, loading: true, distanceKm: fallbackDistance, durationMinutes: Math.max(1, Math.round(fallbackDistance / 24 * 60)), legDistancesKm: stops.slice(1).map((stop, index) => distanceKmBetween(stops[index], stop)), instruction: via.length ? 'Follow the clear approach around the high-footfall zone.' : 'Follow the marked riverfront route.' });
     const coordinates = stops.map(([lat, lon]) => `${lon},${lat}`).join(';');
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 3500);
@@ -191,12 +209,12 @@ function useCrowdAwareRoute(start, end, zones) {
         const step = route.legs?.flatMap((leg) => leg.steps || []).find((item) => item.name && item.maneuver?.type !== 'depart');
         const modifier = step?.maneuver?.modifier;
         const instruction = step ? `${modifier ? `Turn ${modifier}` : 'Continue'}${step.name ? ` onto ${step.name}` : ''}` : 'Continue along the clear response corridor.';
-        setRoutePlan({ points: route.geometry.coordinates.map(([lon, lat]) => [lat, lon]), loading: false, distanceKm: route.distance / 1000, durationMinutes: Math.max(1, Math.round(route.duration / 60)), instruction });
+        setRoutePlan({ points: route.geometry.coordinates.map(([lon, lat]) => [lat, lon]), loading: false, distanceKm: route.distance / 1000, durationMinutes: Math.max(1, Math.round(route.duration / 60)), legDistancesKm: route.legs?.map((leg) => leg.distance / 1000) || [], instruction });
       })
       .catch(() => { if (!cancelled) setRoutePlan((current) => ({ ...current, loading: false })); })
       .finally(() => clearTimeout(timeout));
     return () => { cancelled = true; controller.abort(); clearTimeout(timeout); };
-  }, [start?.[0], start?.[1], end?.[0], end?.[1], zones]);
+  }, [start?.[0], start?.[1], end?.[0], end?.[1], zones, waypointsKey]);
   return routePlan;
 }
 function iconMarkup(kind, active = false) {
@@ -299,7 +317,7 @@ function PilgrimResourceMap() {
   </section>;
 }
 
-function MapContents({ resources, zones, incidents, theme, showIncidents, route, recenterKey }) {
+function MapContents({ resources, zones, incidents, theme, showIncidents, route, secondaryRoute, recenterKey }) {
   const map = useMap();
   const [tileSource, setTileSource] = useState('osm');
   const [osmTileErrors, setOsmTileErrors] = useState(0);
@@ -318,6 +336,10 @@ function MapContents({ resources, zones, incidents, theme, showIncidents, route,
   }, [map]);
   useEffect(() => { map.invalidateSize({ pan: false }); }, [map, resources.length, theme]);
   useEffect(() => { if (recenterKey) map.setView(CENTER, map.getZoom()); }, [map, recenterKey]);
+  useEffect(() => {
+    const routePoints = [...(route || []), ...(secondaryRoute || [])];
+    if (routePoints.length > 1) map.fitBounds(routePoints, { padding: [36, 36], maxZoom: 15 });
+  }, [map, route, secondaryRoute]);
   const useOsmTiles = tileSource === 'osm';
   const tileUrl = useOsmTiles
     ? 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
@@ -344,11 +366,12 @@ function MapContents({ resources, zones, incidents, theme, showIncidents, route,
     })}
     {resources.map((resource) => <Marker key={resource._id || resource.name} position={coordsOf(resource)} icon={iconMarkup(resource.kind)}><Popup><div className="map-popup-title">{resource.name}</div><div>{resource.zone} · {resource.status}</div>{resource.kind === 'hospital' && <div className="popup-beds">{resource.bedsAvailable > 0 ? `${resource.bedsAvailable} emergency beds available` : 'Bed availability not reported'}</div>}</Popup></Marker>)}
     {showIncidents && incidents.filter((i) => i.status !== 'resolved').map((incident) => <Marker key={incident._id || incident.incidentId} position={coordsOf(incident)} icon={incidentIcon()}><Popup><div className="map-popup-title">{incident.incidentId}</div><div>{incident.category} · {incident.ghatZone}</div><div>Exact responder location</div></Popup></Marker>)}
-    {route?.length > 1 && <Polyline positions={route} pathOptions={{ color: '#0D9488', weight: 5, opacity: .88, dashArray: '10 7' }} />}
+    {route?.length > 1 && <Polyline positions={route} pathOptions={{ color: '#0D9488', weight: 6, opacity: .95 }} />}
+    {secondaryRoute?.length > 1 && <Polyline positions={secondaryRoute} pathOptions={{ color: '#2563EB', weight: 5, opacity: .92, dashArray: '8 6' }} />}
   </>;
 }
-function LiveMap({ resources, zones = seedZones, incidents = [], theme = 'light', showIncidents = false, route, recenterKey, className = '', zoom = 13 }) {
-  return <div className={`map-frame ${className}`}><MapContainer center={CENTER} zoom={zoom} scrollWheelZoom zoomControl={false} preferCanvas><MapContents resources={resources} zones={zones} incidents={incidents} theme={theme} showIncidents={showIncidents} route={route} recenterKey={recenterKey} /></MapContainer><div className="map-credit">RAJAHMUNDRY RIVERFRONT · LIVE MAP <span>17.0005° N&nbsp; 81.7850° E</span></div></div>;
+function LiveMap({ resources, zones = seedZones, incidents = [], theme = 'light', showIncidents = false, route, secondaryRoute, recenterKey, className = '', zoom = 13 }) {
+  return <div className={`map-frame ${className}`}><MapContainer center={CENTER} zoom={zoom} scrollWheelZoom zoomControl={false} preferCanvas><MapContents resources={resources} zones={zones} incidents={incidents} theme={theme} showIncidents={showIncidents} route={route} secondaryRoute={secondaryRoute} recenterKey={recenterKey} /></MapContainer><div className="map-credit">RAJAHMUNDRY RIVERFRONT · LIVE MAP <span>17.0005° N&nbsp; 81.7850° E</span></div></div>;
 }
 
 function ClockDisplay() {
@@ -461,13 +484,67 @@ function VolunteerPage({ incidents, resources, zones, theme, responderId, onAcce
   </div>;
 }
 
-function AdminPage({ resources, zones, incidents, theme, onIncident, online, onSimulate }) {
+function ControlRoomRouting({ incident, cases, onSelectCase, onSelectDestination, resources, zones, theme }) {
+  const [chosenByCase, setChosenByCase] = useState({});
+  const caseKey = incident?._id || incident?.incidentId || '';
+  const patient = incident ? coordsOf(incident) : null;
+  const candidates = useMemo(() => {
+    if (!patient) return [];
+    const needsHospital = requiresHospitalResponse(incident);
+    return resources.filter((resource) => (needsHospital ? resource.kind === 'hospital' : ['hospital', 'camp'].includes(resource.kind)) && !(resource.kind === 'hospital' && Number(resource.bedsAvailable) === 0))
+      .map((resource) => {
+        const location = coordsOf(resource);
+        const straightKm = distanceKmBetween(patient, location);
+        const nearestZone = zones.slice().sort((a, b) => distanceKmBetween(location, zoneCircle(a)?.center || location) - distanceKmBetween(location, zoneCircle(b)?.center || location))[0];
+        const crowdScore = Math.max(1, Math.min(10, Number(resource.crowdScore ?? nearestZone?.densityScore ?? 3)));
+        const roadKmEstimate = straightKm * 1.22;
+        return { resource, location, crowdScore, roadKmEstimate, totalCost: roadKmEstimate + crowdScore * 0.25 };
+      })
+      .filter((item) => item.roadKmEstimate <= 15)
+      .sort((a, b) => a.totalCost - b.totalCost);
+  }, [caseKey, patient?.[0], patient?.[1], incident?.category, incident?.status, incident?.assessment, resources, zones]);
+  const preferredId = chosenByCase[caseKey];
+  const savedDestination = candidates.find((item) => String(item.resource._id) === String(incident?.destinationFacilityId));
+  const localOperatorChoice = candidates.find((item) => String(item.resource._id) === String(preferredId));
+  const serverOperatorChoice = incident?.destinationFacilitySource === 'operator' ? savedDestination : null;
+  const selected = localOperatorChoice || serverOperatorChoice || candidates[0];
+  const selectedId = selected ? String(selected.resource._id) : '';
+  const selectionSource = localOperatorChoice || serverOperatorChoice ? 'operator' : 'recommended';
+  useEffect(() => {
+    if (incident && selected && (String(incident.destinationFacilityId) !== String(selected.resource._id) || (incident.destinationFacilitySource || 'recommended') !== selectionSource)) {
+      onSelectDestination(incident, selected.resource, selectionSource);
+    }
+  }, [caseKey, incident?.destinationFacilityId, incident?.destinationFacilitySource, selected?.resource._id, selectionSource]);
+  const assigned = incident?.ambulanceId && resources.find((resource) => resource.kind === 'ambulance' && String(resource._id) === String(incident.ambulanceId));
+  const ambulance = assigned || resources.filter((resource) => resource.kind === 'ambulance').slice().sort((a, b) => distanceKmBetween(patient || CENTER, coordsOf(a)) - distanceKmBetween(patient || CENTER, coordsOf(b)))[0];
+  const route = useCrowdAwareRoute(ambulance ? coordsOf(ambulance) : null, selected?.location || null, zones, patient ? [patient] : []);
+  if (!incident) return null;
+  return <section className="dispatch-recommendations">
+    <div className="dispatch-recommendations-head"><div><div className="eyebrow">CASE {incident.incidentId} · {incident.category} · {incident.ghatZone} · {incident.status.replace("_", " ").toUpperCase()}</div><h2>{requiresHospitalResponse(incident) ? "Receiving hospitals for urgent or critical case" : "Nearby hospitals and medical camps"}</h2><p>Comparison is for this case. The lowest cost score is preselected; road distance is estimated for ranking and the selected route uses OSRM road geometry.</p></div>{selected && <StatusPill tone="green" dot>{selectionSource === 'recommended' ? 'LOWEST COST SELECTED' : 'OPERATOR SELECTION'}</StatusPill>}</div>
+    <div className="case-comparison-switcher"><b>Compare costs by case</b>{cases.map((item) => <button type="button" key={item._id || item.incidentId} className={String(item._id || item.incidentId) === String(incident._id || incident.incidentId) ? 'selected' : ''} aria-pressed={String(item._id || item.incidentId) === String(incident._id || incident.incidentId)} onClick={() => onSelectCase(item)}>{item.incidentId} · {item.category} · {item.ghatZone}</button>)}</div>    <div className="dispatch-recommendation-layout">
+      <div className="facility-candidate-list">{candidates.map((item, index) => <button key={item.resource._id} type="button" aria-pressed={String(item.resource._id) === String(selectedId)} className={`facility-candidate ${String(item.resource._id) === String(selectedId) ? 'selected' : ''}`} onClick={() => { setChosenByCase((current) => ({ ...current, [caseKey]: String(item.resource._id) })); onSelectDestination(incident, item.resource, 'operator'); }}>
+        <span className={`facility-kind ${item.resource.kind}`}>{item.resource.kind === 'hospital' ? <Hospital size={17} /> : <Tent size={17} />}</span>
+        <span className="facility-main"><b>{item.resource.name}</b><small>{item.resource.kind === 'hospital' ? `${item.resource.bedsAvailable ?? '—'} beds reported` : 'Medical camp'} · crowd ${item.crowdScore}/10</small></span>
+        <span className="facility-metrics"><b>{item.roadKmEstimate.toFixed(2)} km</b><small>est. road</small></span>
+        <span className="facility-cost"><b>{item.totalCost.toFixed(2)}</b><small>cost score</small></span>
+        {index === 0 && <span className="facility-best">BEST</span>}
+      </button>)}{!candidates.length && <EmptyNote icon={Hospital} title="No receiving facility found" detail={requiresHospitalResponse(incident) ? 'No hospital with reported available beds was found within 15 km.' : 'No hospital or camp is available within 15 km of this case.'} />}</div>
+      <div className="dispatch-route-panel"><div className="dispatch-route-title"><Route size={17} /><div><b>Ambulance → patient → destination</b><small>{route.loading ? 'Calculating street route…' : route.distanceKm ? `${route.distanceKm.toFixed(2)} km · approx. ${route.durationMinutes} min` : 'Road route unavailable; showing fallback line'}</small></div></div>
+        {selected && ambulance && <><div className="dispatch-route-map"><LiveMap resources={[ambulance, selected.resource]} zones={zones} incidents={[incident]} theme={theme} showIncidents route={route.points} zoom={15} /></div><div className="dispatch-route-legs"><span><Ambulance size={14} /> {ambulance.name}</span><b>{route.legDistancesKm[0] ? `${route.legDistancesKm[0].toFixed(2)} km` : 'Leg 1'}</b><span><HeartPulse size={14} /> {incident.incidentId}</span><b>{route.legDistancesKm[1] ? `${route.legDistancesKm[1].toFixed(2)} km` : 'Leg 2'}</b><span>{selected.resource.kind === 'hospital' ? <Hospital size={14} /> : <Tent size={14} />} {selected.resource.name}</span></div></>}
+      </div>
+    </div>
+    <div className="dispatch-cost-formula">Score = estimated road km × 1.0 + destination crowd score × 0.25 · Use this as a demo recommendation; confirm availability before dispatch.</div>
+  </section>;
+}
+function AdminPage({ resources, zones, incidents, theme, onIncident, onSelectDestination, online, onSimulate }) {
   const [query, setQuery] = useState('');
   const [showSpam, setShowSpam] = useState(false);
   const [layerPanelOpen, setLayerPanelOpen] = useState(false);
   const [layers, setLayers] = useState({ resources: true, incidents: true, crowd: true });
+  const [selectedCaseId, setSelectedCaseId] = useState('');
   const toggleLayer = (key) => setLayers((current) => ({ ...current, [key]: !current[key] }));
   const active = incidents.filter((i) => i.status !== 'resolved');
+  const selectedIncident = active.find((i) => String(i._id || i.incidentId) === String(selectedCaseId)) || active[0] || null;
   const filtered = incidents.filter((i) => `${i.incidentId} ${i.category} ${i.ghatZone}`.toLowerCase().includes(query.toLowerCase()));
   const activeAmbulances = resources.filter((r) => r.kind === 'ambulance' && ['available', 'standby', 'online'].includes(r.status)).length;
   const hospitalsConnected = resources.filter((r) => r.kind === 'hospital' && r.status === 'connected').length;
@@ -478,8 +555,9 @@ function AdminPage({ resources, zones, incidents, theme, onIncident, online, onS
     <div className="admin-kpis"><Kpi icon={HeartPulse} label="ACTIVE CASES" value={active.length.toString().padStart(2, '0')} note="Across all ghat zones" tone="red" /><Kpi icon={CheckCircle2} label="RESOLVED TODAY" value={resolvedToday.toString().padStart(2, '0')} note="Since 00:00 IST" tone="green" /><Kpi icon={Ambulance} label="AVAILABLE AMBULANCES" value={`${activeAmbulances.toString().padStart(2, '0')} / ${resources.filter((r) => r.kind === 'ambulance').length.toString().padStart(2, '0')}`} note="On-duty fleet" tone="blue" /><Kpi icon={Hospital} label="CONNECTED HOSPITALS" value={hospitalsConnected.toString().padStart(2, '0')} note={`${resources.filter((r) => r.kind === 'hospital').reduce((n, h) => n + (h.bedsAvailable || 0), 0)} emergency beds open`} tone="sky" /><button className={`kpi-card spam-kpi ${showSpam ? 'selected' : ''}`} onClick={() => setShowSpam((v) => !v)}><div className="kpi-icon amber"><ShieldAlert size={17} /></div><div className="kpi-copy"><div className="kpi-label">FLAGGED DUPLICATES</div><strong>{incidents.filter((i) => i.spamFlagged).length.toString().padStart(2, '0')}</strong><span>Review before closing</span></div><ArrowUpRight className="kpi-arrow" size={15} /></button></div>
     <div className="admin-workspace"><section className="command-map-card"><div className="command-map-head"><div><div className="eyebrow">LIVE GIS · ALL RESPONSE ASSETS</div><h2>Riverfront operations map</h2></div><div className="map-head-right"><StatusPill tone="soft"><i className="tiny-green-dot" /> {active.length} open incidents</StatusPill><button className="icon-btn" title="Map layers" onClick={() => setLayerPanelOpen((v) => !v)}><SlidersHorizontal size={15} /></button></div></div><div className="command-map"><LiveMap resources={layers.resources ? resources : []} zones={layers.crowd ? zones : []} incidents={layers.incidents ? incidents : []} theme={theme} showIncidents={layers.incidents} zoom={13} />{layerPanelOpen && <div className="floating-layers"><span className="eyebrow">MAP LAYERS</span>{[['resources', 'Response resources'], ['incidents', 'Active SOS cases'], ['crowd', 'Crowd density zones']].map(([key, label]) => <button key={key} className={`layer-toggle ${layers[key] ? 'on' : ''}`} aria-pressed={layers[key]} onClick={() => toggleLayer(key)}><span className="layer-switch"><i /></span>{label}</button>)}</div>}
 <div className="map-overlay-card"><span className="eyebrow">CROWD CONDITIONS</span>{zones.slice().sort((a, b) => Number(b.densityScore || 0) - Number(a.densityScore || 0)).slice(0, 3).map((zone) => <div key={zone._id || zone.name}><i className={`crowd-color ${zone.level}`} /><span title={zone.name}>{zone.name}</span><b>{zone.densityScore}/10</b></div>)}<button className="text-btn">Route conditions <ArrowRight size={13} /></button></div><div className="map-overlay-coordinate"><LocateFixed size={13} /> 17.0005° N · 81.7850° E</div></div><div className="command-map-legend"><span><i className="legend-dot red" /> Ambulance / SOS</span><span><i className="legend-dot blue" /> Camp / hospital</span><span><i className="legend-dot indigo" /> Police post</span><span><i className="legend-dot teal" /> Volunteer</span><span><i className="legend-circle" /> Crowd circle</span></div><div className="map-bottom-stats"><div><span>MEDICAL CAMPS</span><b>{resources.filter((r) => r.kind === 'camp').length} <small>operational</small></b></div><div><span>AMBULANCES</span><b>{resources.filter((r) => r.kind === 'ambulance').length.toString().padStart(2, '0')} <small>on network</small></b></div><div><span>VOLUNTEERS</span><b>{volunteersOnDuty.toString().padStart(2, '0')} <small>on-ground</small></b></div><div><span>LAST DATA SYNC</span><b>{online ? 'LIVE' : 'DEMO'} <small>event stream</small></b></div></div></section>
-      <aside className="dispatch-panel"><div className="dispatch-panel-head"><div><div className="eyebrow">CONTROL ROOM</div><h2>Live dispatch feed</h2></div><span className="feed-live"><i /> LIVE</span></div><div className="dispatch-toolbar"><label className="search-input"><Search size={14} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search incidents" /></label><button className="filter-square" title="Filter by flagged"><Filter size={15} onClick={() => setShowSpam((v) => !v)} /></button></div>{showSpam && <div className="spam-filter-note"><ShieldAlert size={14} /> Showing flagged duplicate / IP review logs</div>}<div className="dispatch-list">{filtered.filter((i) => !showSpam || i.spamFlagged).map((i) => <button className={`dispatch-item ${i.status === 'critical' ? 'critical' : ''}`} key={i._id || i.incidentId} onClick={() => onIncident(i)}><div className="dispatch-item-top"><span className={`dispatch-signal ${i.category === 'Police Assistance' ? 'indigo' : i.status === 'critical' ? 'red' : 'amber'}`}>{i.category === 'Police Assistance' ? <Shield size={15} /> : <HeartPulse size={15} />}</span><div><b>{i.incidentId}</b><span>{i.category}</span></div><time>{ageText(i.createdAt)}</time></div><div className="dispatch-item-zone"><MapPin size={13} /> {i.ghatZone} <StatusPill tone={i.status === 'critical' ? 'red' : i.status === 'dispatched' || i.status === 'en_route' ? 'green' : 'amber'} dot>{i.status.replace('_', ' ')}</StatusPill></div>{i.dispatchCost && <div className="dispatch-cost"><Route size={12} /><span>Route cost</span><b>{i.dispatchCost.roadDistanceKm ?? '1.42'} km × 1 + {i.dispatchCost.crowdDensityScore ?? 3} crowd × 2.5</b><strong>{i.dispatchCost.total ?? '8.92'}</strong></div>}{i.spamFlagged && <div className="flagged-note"><ShieldAlert size={12} /> Flagged for operator review · {i.duplicateCount || 1} repeat</div>}</button>)}{filtered.length === 0 && <EmptyNote icon={Search} title="No incidents found" detail="Try another incident ID, category or zone." />}</div><button className="dispatch-footer" onClick={() => setQuery('')}>View all incident logs <ArrowRight size={14} /></button></aside>
+      <aside className="dispatch-panel"><div className="dispatch-panel-head"><div><div className="eyebrow">CONTROL ROOM</div><h2>Live dispatch feed</h2></div><span className="feed-live"><i /> LIVE</span></div><div className="dispatch-toolbar"><label className="search-input"><Search size={14} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search incidents" /></label><button className="filter-square" title="Filter by flagged"><Filter size={15} onClick={() => setShowSpam((v) => !v)} /></button></div>{showSpam && <div className="spam-filter-note"><ShieldAlert size={14} /> Showing flagged duplicate / IP review logs</div>}<div className="dispatch-list">{filtered.filter((i) => !showSpam || i.spamFlagged).map((i) => <button className={`dispatch-item ${i.status === 'critical' ? 'critical' : ''}`} key={i._id || i.incidentId} onClick={() => { setSelectedCaseId(String(i._id || i.incidentId)); onIncident(i); }}><div className="dispatch-item-top"><span className={`dispatch-signal ${i.category === 'Police Assistance' ? 'indigo' : i.status === 'critical' ? 'red' : 'amber'}`}>{i.category === 'Police Assistance' ? <Shield size={15} /> : <HeartPulse size={15} />}</span><div><b>{i.incidentId}</b><span>{i.category}</span></div><time>{ageText(i.createdAt)}</time></div><div className="dispatch-item-zone"><MapPin size={13} /> {i.ghatZone} <StatusPill tone={i.status === 'critical' ? 'red' : i.status === 'dispatched' || i.status === 'en_route' ? 'green' : 'amber'} dot>{i.status.replace('_', ' ')}</StatusPill></div>{i.dispatchCost && <div className="dispatch-cost"><Route size={12} /><span>Route cost</span><b>{i.dispatchCost.roadDistanceKm ?? '1.42'} km × 1 + {i.dispatchCost.crowdDensityScore ?? 3} crowd × 2.5</b><strong>{i.dispatchCost.total ?? '8.92'}</strong></div>}{i.spamFlagged && <div className="flagged-note"><ShieldAlert size={12} /> Flagged for operator review · {i.duplicateCount || 1} repeat</div>}</button>)}{filtered.length === 0 && <EmptyNote icon={Search} title="No incidents found" detail="Try another incident ID, category or zone." />}</div><button className="dispatch-footer" onClick={() => setQuery('')}>View all incident logs <ArrowRight size={14} /></button></aside>
     </div>
+    <ControlRoomRouting incident={selectedIncident} cases={active} onSelectCase={(item) => setSelectedCaseId(String(item._id || item.incidentId))} onSelectDestination={onSelectDestination} resources={resources} zones={zones} theme={theme} />
     <div className="admin-bottom"><div className="bottom-panel"><div className="panel-header"><div><div className="eyebrow">RESOURCE STATUS</div><h3>Response readiness</h3></div><button className="text-btn">All resources <ArrowRight size={13} /></button></div><div className="resource-readiness">{resources.filter((r) => ['ambulance', 'hospital', 'camp'].includes(r.kind)).slice(0, 5).map((r) => <div className="readiness-item" key={r._id}><span className={`readiness-symbol ${r.kind}`}>{createElement(KIND_ICON[r.kind], { size: 14 })}</span><div><b>{r.name}</b><span>{r.zone}</span></div><StatusPill tone={r.status === 'available' || r.status === 'open' || r.status === 'connected' ? 'green' : 'amber'} dot>{r.kind === 'hospital' ? `${r.bedsAvailable || 12} beds` : r.status}</StatusPill></div>)}</div></div><div className="bottom-panel dispatch-logic"><div className="dispatch-logic-icon"><Route size={17} /></div><div><div className="eyebrow">ROUTE SELECTION LOGIC</div><b>Distance + crowd pressure</b><p>Ambulance selection weighs road distance against ghat crowd density. A clear corridor can outrank a closer unit in heavy footfall.</p><span>Road km × 1.0 + crowd score × 2.5</span></div></div></div>
   </div>;
 }
@@ -490,15 +568,23 @@ function AmbulancePage({ resources, incidents, zones, theme, onStatus, online })
   const [alerted, setAlerted] = useState(false);
   useEffect(() => setStatus(incident?.status || 'dispatched'), [incident?._id, incident?.status]);
   const patient = incident ? coordsOf(incident) : [17.0012, 81.7867];
-  const ambulance = resources.find((r) => r.kind === 'ambulance' && r._id === incident?.ambulanceId) || resources.find((r) => r.kind === 'ambulance');
-  const hospitals = resources.filter((r) => r.kind === 'hospital' && r.bedsAvailable > 0).sort((a, b) => distanceKmBetween(patient, coordsOf(a)) - distanceKmBetween(patient, coordsOf(b)));
-  const hospital = hospitals[0];
-  const hospitalCoords = hospital ? coordsOf(hospital) : [17.0056, 81.7837];
-  const transporting = ['onboard', 'hospital'].includes(status);
-  const routePlan = useCrowdAwareRoute(transporting ? patient : ambulance ? coordsOf(ambulance) : [17.0056, 81.7837], transporting ? hospitalCoords : patient, zones);
+  const ambulance = resources.find((r) => r.kind === 'ambulance' && String(r._id) === String(incident?.ambulanceId)) || resources.find((r) => r.kind === 'ambulance');
+  const needsHospital = requiresHospitalResponse(incident);
+  const hospitals = resources.filter((r) => r.kind === 'hospital' && Number(r.bedsAvailable) !== 0).sort((a, b) => distanceKmBetween(patient, coordsOf(a)) - distanceKmBetween(patient, coordsOf(b)));
+  const camps = resources.filter((r) => r.kind === 'camp').sort((a, b) => distanceKmBetween(patient, coordsOf(a)) - distanceKmBetween(patient, coordsOf(b)));
+  const assignedDestination = resources.find((r) => ['hospital', 'camp'].includes(r.kind) && String(r._id) === String(incident?.destinationFacilityId));
+  const eligibleSavedDestination = assignedDestination && (!needsHospital || assignedDestination.kind === 'hospital') ? assignedDestination : null;
+  const destination = eligibleSavedDestination || (needsHospital ? hospitals[0] : camps[0] || hospitals[0]);
+  const hospital = destination?.kind === 'hospital' ? destination : hospitals[0];
+  const destinationCoords = destination ? coordsOf(destination) : [17.0056, 81.7837];
+  const routeStatus = incident?.status === 'critical' ? 'critical' : status;
+  const transporting = ['onboard', 'hospital'].includes(routeStatus);
+  const pickupRoute = useCrowdAwareRoute(ambulance ? coordsOf(ambulance) : [17.0056, 81.7837], patient, zones);
+  const hospitalRoute = useCrowdAwareRoute(patient, destinationCoords, zones);
+  const routePlan = transporting ? hospitalRoute : pickupRoute;
   const nextStatus = { dispatched: ['En route to patient', 'en_route'], en_route: ['Patient onboard', 'onboard'], onboard: ['Arrived at hospital', 'hospital'], hospital: ['Resolve incident', 'resolved'], critical: ['En route to patient', 'en_route'], urgent: ['En route to patient', 'en_route'] }[status] || ['En route to patient', 'en_route'];
   return <div className="page role-page ambulance-page"><SectionTitle eyebrow="MOBILE RESPONSE · AMBULANCE UNIT 01" title="Active dispatch" subtitle="Live patient approach and receiving hospital details." actions={<span className="driver-connection"><i className="live-dot" />{online ? 'DISPATCH LINK ACTIVE' : 'DEMO DISPATCH LINK'}</span>} />{incident && <div className="driver-alert" role="alert"><div className="driver-alert-icon"><Siren size={19} /></div><div><div className="eyebrow">NEW PRIORITY DISPATCH</div><b>{incident.category} · {incident.incidentId}</b><span>{incident.ghatZone} · Assigned 00:42 ago</span></div><button className="btn btn-danger btn-small" onClick={async () => { setStatus('en_route'); await onStatus(incident, 'en_route'); }}>Acknowledge <ArrowRight size={14} /></button><button className="icon-btn" title="Dismiss"><X size={16} /></button></div>}
-    <div className="driver-grid"><section className="driver-map-panel"><div className="driver-map-head"><div><div className="eyebrow">NAVIGATION · CROWD-AWARE ROUTE</div><h2>{transporting ? 'Patient →' : 'Unit → Patient'} {transporting ? (hospital?.name || 'Government General Hospital') : incident?.incidentId}</h2></div><StatusPill tone={routePlan.loading ? 'amber' : 'green'} dot>{routePlan.loading ? 'Routing' : 'Route ready'}</StatusPill></div><div className="driver-map"><LiveMap resources={resources.filter((r) => r.kind === 'hospital' || r.kind === 'ambulance')} zones={zones} incidents={incident ? [incident] : []} theme={theme} showIncidents route={routePlan.points} zoom={13} /><div className="route-guidance"><span className="route-guidance-icon"><Navigation size={16} /></span><div><small>{routePlan.loading ? 'CALCULATING CROWD-AWARE ROUTE' : transporting ? 'TO RECEIVING HOSPITAL' : 'TO PATIENT'}</small><b>{routePlan.instruction || 'Follow the marked response route.'}</b></div><span className="route-time">{routePlan.durationMinutes || 4} min</span></div></div><div className="navigation-summary"><div><span>{transporting ? 'TO HOSPITAL' : 'TO PATIENT'}</span><b>{routePlan.distanceKm?.toFixed(1) || '0.8'} km <small>· approx. {routePlan.durationMinutes || 4} min</small></b></div><ArrowRight size={17} /><div><span>HOSPITAL BEDS</span><b>{hospital?.bedsAvailable || 18} available</b></div><div><span>ROUTE CONDITION</span><b><i className="tiny-green-dot" /> {routePlan.loading ? 'Checking corridor' : 'Crowd-aware'}</b></div></div></section><aside className="driver-side"><div className="driver-case-card"><div className="eyebrow">ASSIGNED INCIDENT</div><div className="driver-id">{incident?.incidentId || 'No active dispatch'}</div><StatusPill tone={status === 'critical' ? 'red' : 'amber'} dot>{(status || 'standby').replace('_', ' ')}</StatusPill><div className="driver-patient"><div className="patient-avatar"><HeartPulse size={17} /></div><div><b>{incident?.patient?.fullName || 'Pilgrim · Identity withheld'}</b><span>{incident?.category || 'Awaiting dispatch'}</span></div></div><div className="driver-location"><MapPin size={15} /><div><b>{incident?.ghatZone || 'Riverfront sector'}</b><span>Patient location shared with assigned unit</span></div></div><div className="hospital-target"><Hospital size={16} /><div><b>{hospital?.name || 'Government General Hospital'}</b><span>{hospital?.bedsAvailable || 18} emergency beds available</span></div></div></div><div className="dispatch-steps"><div className="eyebrow">RESPONSE PROGRESSION</div>{[['Dispatched', 'Control Room assigned unit'], ['En route', 'Navigate to patient'], ['Patient onboard', 'Transport to hospital'], ['At hospital', 'Hand over and close case']].map(([name, note], i) => { const order = ['dispatched', 'en_route', 'onboard', 'hospital'].indexOf(status); return <div className={`driver-step ${i <= order ? 'complete' : ''}`} key={name}><span>{i < order ? <Check size={12} /> : i + 1}</span><div><b>{name}</b><small>{note}</small></div></div>; })}</div><button className="btn btn-primary btn-full driver-next" onClick={async () => { setStatus(nextStatus[1]); if (incident) await onStatus(incident, nextStatus[1]); }}>{nextStatus[0]} <ArrowRight size={16} /></button><button className={`traffic-blocked ${alerted ? 'sent' : ''}`} onClick={async () => { setAlerted(true); if (incident) await onStatus(incident, 'traffic_blocked'); }}><Siren size={15} />{alerted ? 'Control Room notified' : 'Traffic blocked · alert Control Room'}</button></aside></div>
+    <div className="driver-grid"><section className="driver-map-panel"><div className="driver-map-head"><div><div className="eyebrow">NAVIGATION · CROWD-AWARE ROUTE</div><h2>{transporting ? 'Patient →' : 'Unit → Patient'} {transporting ? (destination?.name || 'Receiving facility') : incident?.incidentId}</h2></div><StatusPill tone={routePlan.loading ? 'amber' : 'green'} dot>{routePlan.loading ? 'Routing' : 'Route ready'}</StatusPill></div><div className="driver-map"><LiveMap resources={resources.filter((r) => r.kind === 'ambulance' || r.kind === 'hospital' || String(r._id) === String(destination?._id))} zones={zones} incidents={incident ? [incident] : []} theme={theme} showIncidents route={routePlan.points} secondaryRoute={transporting ? pickupRoute.points : hospitalRoute.points} zoom={13} /><div className="route-guidance"><span className="route-guidance-icon"><Navigation size={16} /></span><div><small>{routePlan.loading ? 'CALCULATING CROWD-AWARE ROUTE' : transporting ? (destination?.kind === 'camp' ? 'TO MEDICAL CAMP' : 'TO RECEIVING HOSPITAL') : 'TO PATIENT'}</small><b>{routePlan.instruction || 'Follow the marked response route.'}</b></div><span className="route-time">{routePlan.durationMinutes || 4} min</span></div></div><div className="navigation-summary"><div><span>{transporting ? (destination?.kind === 'camp' ? 'TO MEDICAL CAMP' : 'TO HOSPITAL') : 'TO PATIENT'}</span><b>{routePlan.distanceKm?.toFixed(1) || '0.8'} km <small>· approx. {routePlan.durationMinutes || 4} min</small></b></div><ArrowRight size={17} /><div><span>{destination?.kind === 'camp' ? 'DESTINATION' : 'HOSPITAL BEDS'}</span><b>{destination?.kind === 'camp' ? destination.name : (hospital?.bedsAvailable ?? '—') + ' available'}</b></div><div><span>ROUTE CONDITION</span><b><i className="tiny-green-dot" /> {routePlan.loading ? 'Checking corridor' : 'Crowd-aware'}</b></div></div></section><aside className="driver-side"><div className="driver-case-card"><div className="eyebrow">ASSIGNED INCIDENT</div><div className="driver-id">{incident?.incidentId || 'No active dispatch'}</div><StatusPill tone={status === 'critical' ? 'red' : 'amber'} dot>{(status || 'standby').replace('_', ' ')}</StatusPill><div className="driver-patient"><div className="patient-avatar"><HeartPulse size={17} /></div><div><b>{incident?.patient?.fullName || 'Pilgrim · Identity withheld'}</b><span>{incident?.category || 'Awaiting dispatch'}</span></div></div><div className="driver-location"><MapPin size={15} /><div><b>{incident?.ghatZone || 'Riverfront sector'}</b><span>Patient location shared with assigned unit</span></div></div><div className="hospital-target">{destination?.kind === 'camp' ? <Tent size={16} /> : <Hospital size={16} />}<div><b>{destination?.name || 'Receiving hospital'}</b><span>{destination?.kind === 'camp' ? 'Medical camp destination' : (destination?.bedsAvailable ?? '—') + ' emergency beds reported'}</span></div></div></div><div className="dispatch-steps"><div className="eyebrow">RESPONSE PROGRESSION</div>{[['Dispatched', 'Control Room assigned unit'], ['En route', 'Navigate to patient'], ['Patient onboard', 'Transport to hospital'], ['At hospital', 'Hand over and close case']].map(([name, note], i) => { const order = ['dispatched', 'en_route', 'onboard', 'hospital'].indexOf(status); return <div className={`driver-step ${i <= order ? 'complete' : ''}`} key={name}><span>{i < order ? <Check size={12} /> : i + 1}</span><div><b>{name}</b><small>{note}</small></div></div>; })}</div><button className="btn btn-primary btn-full driver-next" onClick={async () => { setStatus(nextStatus[1]); if (incident) await onStatus(incident, nextStatus[1]); }}>{nextStatus[0]} <ArrowRight size={16} /></button><button className={`traffic-blocked ${alerted ? 'sent' : ''}`} onClick={async () => { setAlerted(true); if (incident) await onStatus(incident, 'traffic_blocked'); }}><Siren size={15} />{alerted ? 'Control Room notified' : 'Traffic blocked · alert Control Room'}</button></aside></div>
   </div>;
 }
 
@@ -518,11 +604,15 @@ function App() {
   const [tab, setTab] = useState('Home');
   const theme = role === 'admin' || role === 'ambulance' ? 'dark' : 'light';
   const [profile, setProfile] = useState(getSavedProfile);
-  const [resources, setResources] = useState(seedResources);
-  const [zones, setZones] = useState(seedZones);
-  const [incidents, setIncidents] = useState(seedIncidents);
+  // Start empty so visible resources must come from MongoDB through /api/state.
+  const [resources, setResources] = useState([]);
+  // Start empty so crowd zones must come from MongoDB through /api/state.
+  const [zones, setZones] = useState([]);
+  // Start empty so incidents must come from MongoDB through /api/state.
+  const [incidents, setIncidents] = useState([]);
   const [responderId, setResponderId] = useState(null);
   const [connected, setConnected] = useState(false);
+  const [mongoDataStatus, setMongoDataStatus] = useState({ state: 'checking', counts: null });
   const [sosOpen, setSosOpen] = useState(false);
   const [sosCategory, setSosCategory] = useState('First-Aid');
   const [sosBusy, setSosBusy] = useState(false);
@@ -535,15 +625,16 @@ function App() {
     let responderRoom = null;
     apiFetch(`/state?role=${role}`).then((r) => r.ok ? r.json() : Promise.reject()).then((data) => {
       if (!alive) return;
-      if (Array.isArray(data.resources) && data.resources.length) setResources(data.resources.map(normalizeResource));
-      if (Array.isArray(data.zones) && data.zones.length) setZones(data.zones.map((z) => ({ ...z, points: z.boundary?.coordinates?.[0]?.map(([lon, lat]) => [lat, lon]) })));
+      setMongoDataStatus({ state: 'connected', counts: { resources: data.resources?.length || 0, zones: data.zones?.length || 0, incidents: data.incidents?.length || 0 } });
+      if (Array.isArray(data.resources)) setResources(data.resources.map(normalizeResource));
+      if (Array.isArray(data.zones)) setZones(data.zones.map((z) => ({ ...z, points: z.boundary?.coordinates?.[0]?.map(([lon, lat]) => [lat, lon]) })));
       if (Array.isArray(data.incidents)) setIncidents(data.incidents.map(normalizeIncident));
       setResponderId(data.responderId ? String(data.responderId) : null);
       if (data.responderId && ['volunteer', 'ambulance'].includes(role)) {
         responderRoom = data.responderId;
         if (socket.connected) socket.emit('join:resource', String(responderRoom));
       }
-    }).catch(() => {});
+    }).catch((error) => { console.error("MongoDB-backed /api/state request failed:", error); if (alive) { setMongoDataStatus({ state: "unavailable", counts: null }); setResources([]); setZones([]); setIncidents([]); } });
     const socket = io(SOCKET, { reconnectionAttempts: 2, timeout: 2500, autoConnect: true });
     socket.on('connect', () => { setConnected(true); if (['admin', 'police'].includes(role)) socket.emit('join:role', role); if (responderRoom) socket.emit('join:resource', String(responderRoom)); }); socket.on('disconnect', () => setConnected(false));
     const upsert = (payload) => {
@@ -573,7 +664,7 @@ function App() {
     const payload = { category: sosCategory, latitude: position.latitude, longitude: position.longitude, deviceFingerprint: getFingerprint(), profile, gpsSource: position.source };
     let incident;
     try { const res = await apiFetch('/incidents', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, 4500); if (!res.ok) throw new Error(); incident = normalizeIncident(await res.json()); }
-    catch { incident = normalizeIncident({ _id: `local-${Date.now()}`, incidentId: `GD-${Date.now().toString(36).slice(-6).toUpperCase()}`, category: sosCategory, status: sosCategory === 'First-Aid' ? 'volunteer_assigned' : 'dispatched', gpsSource: position.source, volunteerId: 'demo-volunteer', ambulanceId: sosCategory === 'First-Aid' ? undefined : 'demo-ambulance', policeId: sosCategory === 'First-Aid' ? undefined : 'demo-police', progress: [{ label: 'Nearby volunteer alerted · Anjali R. · 350 m away' }, ...(sosCategory === 'First-Aid' ? [] : [{ label: 'Ambulance & Police dispatched' }])], ghatZone: 'Pushkar Ghat', location: { type: 'Point', coordinates: [position.longitude, position.latitude] }, patient: profile, createdAt: new Date().toISOString(), volunteerName: 'Anjali R.', distance: '350 m' }); }
+    catch { const zone = seedZones[Math.floor(Math.random() * seedZones.length)]; const [lat, lon] = randomPointInZone(zone); incident = normalizeIncident({ _id: `sim-${Date.now()}`, incidentId: `GD-${Date.now().toString(36).slice(-6).toUpperCase()}`, category: 'Severe', status: 'dispatched', ghatZone: zone.name, location: { type: 'Point', coordinates: [lon, lat] }, createdAt: new Date().toISOString(), dispatchCost: { roadDistanceKm: 1.42, crowdDensityScore: zone.densityScore, crowdPenalty: zone.densityScore * 2.5, total: 1.42 + zone.densityScore * 2.5 } }); }
     setIncidents((current) => [incident, ...current.filter((i) => i.incidentId !== incident.incidentId)]); setSosIncident(incident); setSosBusy(false);
   }, [profile, sosCategory]);
   const saveProfile = async (next) => {
@@ -589,7 +680,9 @@ function App() {
   };
   const patchIncident = async (incident, endpoint, body) => {
     try { const res = await apiFetch(`/incidents/${incident._id || incident.incidentId}/${endpoint}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); if (res.ok) { const updated = normalizeIncident(await res.json()); setIncidents((current) => current.map((i) => i._id === incident._id || i.incidentId === incident.incidentId ? updated : i)); return updated; } } catch { /* keep the role demo interactive without the server */ }
-    const updated = normalizeIncident({ ...incident, ...body, status: body.assessment === 'CRITICAL' ? 'critical' : body.status || incident.status, assessment: body.assessment || incident.assessment });
+    const escalationAmbulance = body.assessment === 'CRITICAL' && !incident.ambulanceId ? resources.filter((r) => r.kind === 'ambulance' && ['available', 'standby', 'online'].includes(r.status)).slice().sort((a, b) => distanceKmBetween(coordsOf(incident), coordsOf(a)) - distanceKmBetween(coordsOf(incident), coordsOf(b)))[0] : null;
+const updated = normalizeIncident({ ...incident, ...body, status: body.assessment === 'CRITICAL' ? 'critical' : body.status || incident.status, assessment: body.assessment || incident.assessment, ...(escalationAmbulance ? { ambulanceId: escalationAmbulance._id } : {}) });
+if (escalationAmbulance) setResources((current) => current.map((r) => r._id === escalationAmbulance._id ? { ...r, status: 'dispatched', assignedIncident: incident._id } : r));
     setIncidents((current) => current.map((i) => i._id === incident._id || i.incidentId === incident.incidentId ? updated : i)); return updated;
   };
   const accept = (incident) => patchIncident(incident, 'accept', { name: resources.find((r) => r.kind === 'volunteer')?.name || 'Volunteer' });
@@ -610,9 +703,9 @@ function App() {
   }, []);
 
   return <div className="app-shell" data-theme={theme}>
-    <header className="topbar"><button className="brand" onClick={() => { setRole('public'); setTab('Home'); }}><span className="brand-mark"><Cross size={18} strokeWidth={2.5} /></span><span className="brand-text"><b>godavari<span>.</span></b><small>RESPONSE NETWORK</small></span></button><div className="event-label"><span className="event-line" /><div><b>GODAVARI PUSHKARALU</b><small>RAJAHMUNDRY · 2027</small></div><span className="event-line" /></div><div className="topbar-right"><div className="network-state"><i className={connected ? 'live-dot' : 'demo-dot'} />{connected ? 'Connected' : 'Demo mode'}</div><ClockDisplay /><button className="top-icon"><Bell size={16} /><i /></button><div className="role-select-wrap"><span className="role-select-label">ROLE DEMO</span><select className="role-select" value={role} onChange={(e) => navigateRole(e.target.value)} aria-label="Switch role"><option value="public">Public view</option><option value="pilgrim">Pilgrim</option><option value="volunteer">Volunteer</option><option value="admin">Control room</option><option value="ambulance">Ambulance</option><option value="police">Police</option></select><ChevronDown size={14} className="role-chevron" /></div><button className="user-chip" onClick={() => setTab('My Account')}><span><UserRound size={15} /></span><b>{profile.fullName ? profile.fullName.split(' ')[0] : 'Account'}</b></button></div></header>
+    <header className="topbar"><button className="brand" onClick={() => { setRole('public'); setTab('Home'); }}><span className="brand-mark"><Cross size={18} strokeWidth={2.5} /></span><span className="brand-text"><b>godavari<span>.</span></b><small>RESPONSE NETWORK</small></span></button><div className="event-label"><span className="event-line" /><div><b>GODAVARI PUSHKARALU</b><small>RAJAHMUNDRY · 2027</small></div><span className="event-line" /></div><div className="topbar-right"><div className="network-state"><i className={mongoDataStatus.state === 'connected' ? 'live-dot' : 'demo-dot'} />{mongoDataStatus.state === 'connected' ? `MongoDB · ${mongoDataStatus.counts.resources} resources / ${mongoDataStatus.counts.zones} zones / ${mongoDataStatus.counts.incidents} cases` : mongoDataStatus.state === 'unavailable' ? 'MongoDB unavailable' : 'Checking MongoDB…'}</div><ClockDisplay /><button className="top-icon"><Bell size={16} /><i /></button><div className="role-select-wrap"><span className="role-select-label">ROLE DEMO</span><select className="role-select" value={role} onChange={(e) => navigateRole(e.target.value)} aria-label="Switch role"><option value="public">Public view</option><option value="pilgrim">Pilgrim</option><option value="volunteer">Volunteer</option><option value="admin">Control room</option><option value="ambulance">Ambulance</option><option value="police">Police</option></select><ChevronDown size={14} className="role-chevron" /></div><button className="user-chip" onClick={() => setTab('My Account')}><span><UserRound size={15} /></span><b>{profile.fullName ? profile.fullName.split(' ')[0] : 'Account'}</b></button></div></header>
     <nav className="main-nav"><div className="nav-links"><button className={`nav-link ${tab === 'Home' ? 'active' : ''}`} onClick={() => { setRole('public'); setTab('Home'); }}><MapIcon size={15} />Home</button><button className={`nav-link ${tab === 'My Account' ? 'active' : ''}`} onClick={() => setTab('My Account')}><UserRound size={15} />My Account</button>{roleTab && <button className={`nav-link role-nav ${tab === roleTab ? 'active' : ''}`} onClick={() => setTab(roleTab)}><Activity size={15} />{roleTab}<span className="role-nav-badge">{ROLE_LABELS[role]}</span></button>}</div><div className="nav-context"><span className="context-marker"><MapPin size={13} /></span><span>Rajahmundry, Andhra Pradesh</span><span className="context-sep">/</span><span>East Godavari</span><button className="nav-help"><CircleHelp size={14} /> Help &amp; safety</button></div></nav>
-    <main>{tab === 'Home' && <HomePage resources={resources} zones={zones} incidents={incidents} theme={theme} onSOS={showSOS} onRole={navigateRole} online={connected} />}{tab === 'My Account' && <AccountPage profile={profile} onSave={saveProfile} />}{tab === ROLE_TAB.pilgrim && role === 'pilgrim' && <PilgrimPage onSOS={showSOS} profile={profile} incidents={incidents} />}{tab === ROLE_TAB.volunteer && role === 'volunteer' && <VolunteerPage incidents={incidents} resources={resources} zones={zones} theme={theme} responderId={responderId} onAccept={accept} onAssessment={assessment} onDuty={updateDuty} online={connected} />}{tab === ROLE_TAB.admin && role === 'admin' && <AdminPage resources={resources} zones={zones} incidents={incidents} theme={theme} onIncident={(i) => setToast(`${i.incidentId} · ${i.category} · ${i.ghatZone}`)} online={connected} onSimulate={simulate} />}{tab === ROLE_TAB.ambulance && role === 'ambulance' && <AmbulancePage resources={resources} incidents={incidents} zones={zones} theme={theme} onStatus={updateStatus} online={connected} />}{tab === ROLE_TAB.police && role === 'police' && <PolicePage incidents={incidents} zones={zones} resources={resources} theme={theme} onStatus={updateStatus} />}</main>
+    <main>{tab === 'Home' && <HomePage resources={resources} zones={zones} incidents={incidents} theme={theme} onSOS={showSOS} onRole={navigateRole} online={connected} />}{tab === 'My Account' && <AccountPage profile={profile} onSave={saveProfile} />}{tab === ROLE_TAB.pilgrim && role === 'pilgrim' && <PilgrimPage onSOS={showSOS} profile={profile} incidents={incidents} />}{tab === ROLE_TAB.volunteer && role === 'volunteer' && <VolunteerPage incidents={incidents} resources={resources} zones={zones} theme={theme} responderId={responderId} onAccept={accept} onAssessment={assessment} onDuty={updateDuty} online={connected} />}{tab === ROLE_TAB.admin && role === 'admin' && <AdminPage resources={resources} zones={zones} incidents={incidents} theme={theme} onSelectDestination={(incident, facility, source) => patchIncident(incident, 'destination', { destinationFacilityId: facility._id, destinationFacilitySource: source })} onIncident={(i) => setToast(`${i.incidentId} · ${i.category} · ${i.ghatZone}`)} online={connected} onSimulate={simulate} />}{tab === ROLE_TAB.ambulance && role === 'ambulance' && <AmbulancePage resources={resources} incidents={incidents} zones={zones} theme={theme} onStatus={updateStatus} online={connected} />}{tab === ROLE_TAB.police && role === 'police' && <PolicePage incidents={incidents} zones={zones} resources={resources} theme={theme} onStatus={updateStatus} />}</main>
     <footer className="app-footer"><span><span className="footer-brand-mark"><Cross size={13} /></span> Godavari Response Network</span><span>Built for safer pilgrim movement · Rajahmundry 2027</span><span>Emergency services <b>112</b></span></footer>
     <div className="dev-toolbar"><span className="dev-spark"><Sparkles size={13} /></span><span>DEMO TOOLS</span><button onClick={simulate}><Zap size={13} /> Simulate Pilgrim SOS</button><button className="dev-hide" onClick={(e) => e.currentTarget.parentElement.classList.toggle('minimized')}><ChevronDown size={13} /></button></div>
     {toast && <div className="toast"><CheckCircle2 size={16} />{toast}<button onClick={() => setToast('')}><X size={14} /></button></div>}
@@ -621,7 +714,6 @@ function App() {
 }
 
 export default App;
-
 
 
 
